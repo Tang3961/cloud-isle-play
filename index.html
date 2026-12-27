@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>雲嶼拋拋團：方塊人試玩版</title>
+<meta name="claude:search" content="回合制彈道對戰小遊戲的試玩版。調整角度和力道，考慮風向，把天氣罐拋向對手，並用爆炸、結冰或長高改變漂浮島的地形。可以和三種難度的電腦對戰，或兩人同機輪流玩，也能替男女人物換髮型、衣服、帽子和背飾。橘色夕陽天空，紙雲風格。artillery, turn-based, dress-up game.">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="雲嶼拋拋團">
+<style>
+html,body{margin:0;height:100%;background:#f4a988;overflow:hidden;overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;outline:none}
+#load{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:18px;color:#3b2446;font:700 18px/1.5 "Noto Sans TC","Microsoft JhengHei",sans-serif;text-align:center;padding:24px}
+#load h1{margin:0;font-size:44px;line-height:1.1}
+#bar{width:min(320px,70vw);height:16px;border-radius:8px;background:#3b2446;padding:4px;box-sizing:border-box}
+#bar i{display:block;height:100%;width:0;border-radius:4px;background:#ffc531}
+#tip,#go{display:none}
+#go{border:0;border-radius:18px;padding:16px 44px;background:#e8552f;color:#fff4de;font:inherit;font-size:24px}
+#type{position:fixed;inset:0 0 auto;display:none;gap:8px;padding:10px;background:#3b2446;z-index:2}
+#type input{flex:1;min-width:0;border:0;border-radius:12px;padding:10px 14px;font:16px/1.5 "Noto Sans TC",sans-serif;background:#fff4de;color:#3b2446;-webkit-user-select:text;user-select:text}
+#type button{border:0;border-radius:12px;padding:10px 16px;font:700 16px/1.5 "Noto Sans TC",sans-serif;background:#ffc531;color:#3b2446}
+#type button[type=button]{background:#8f7f96;color:#fff4de}
+</style>
+
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="load"><h1>雲嶼拋拋團</h1><div id="bar"><i></i></div><div id="msg">載入中</div><div id="tip">手機橫著拿來玩</div><button id="go">開始</button></div>
+<form id="type"><input autocomplete="off" enterkeyhint="done"><button>確定</button><button type="button">取消</button></form>
+<script src="index.js"></script>
+<script src="pack.js"></script>
+<script>
+// 遊戲存檔：立刻寫進瀏覽器。瀏覽器不允許時略過，遊戲仍會用自己的檔案存檔。
+window.gameStore = {
+  save(key, text) { try { localStorage.setItem('cloud-isle:' + key, text); } catch {} },
+  load(key) { try { return localStorage.getItem('cloud-isle:' + key) || ''; } catch { return ''; } }
+};
+// 手機和平板。遊戲端是 ui/phone.gd。
+window.gamePhone = (() => {
+  const touch = matchMedia('(pointer: coarse)').matches;
+  const bar = document.getElementById('type'), field = bar.querySelector('input');
+  let done = null;
+  const close = text => { bar.style.display = 'none'; field.blur(); if (done) done(text); done = null; };
+  bar.addEventListener('submit', e => { e.preventDefault(); close(field.value); });
+  bar.querySelector('[type=button]').addEventListener('click', () => close(null));
+  if (touch) {
+    document.getElementById('tip').style.display = 'block';
+    // 手機螢幕的點很密，照實畫會很慢，長邊大約 1800 點就夠清楚。
+    const real = window.devicePixelRatio || 1;
+    const ratio = Math.min(real, Math.max(1, 1800 / Math.max(screen.width, screen.height)));
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => ratio });
+    // 切到別的 App 時把聲音停下來。
+    const Sound = window.AudioContext, sounds = [];
+    if (Sound) window.AudioContext = class extends Sound { constructor(...a) { super(...a); sounds.push(this); } };
+    document.addEventListener('visibilitychange', () => {
+      for (const s of sounds) (document.hidden ? s.suspend() : s.resume()).catch(() => {});
+    });
+  }
+  return {
+    touch,
+    type(text, hint, most, back) {
+      done = back;
+      field.value = text;
+      field.placeholder = hint;
+      field.maxLength = most;
+      bar.style.display = 'flex';
+      field.focus();
+    },
+    // 能全螢幕的手機（多半是 Android）先請玩家按開始，順便轉成橫的；其他手機直接進遊戲。
+    ready() {
+      const root = document.documentElement, go = document.getElementById('go');
+      if (!touch || !document.fullscreenEnabled || !root.requestFullscreen) return Promise.resolve();
+      document.getElementById('bar').style.display = document.getElementById('msg').style.display = 'none';
+      go.style.display = 'block';
+      return new Promise(next => go.addEventListener('click', async () => {
+        try { await root.requestFullscreen({ navigationUI: 'hide' }); await screen.orientation.lock('landscape'); } catch {}
+        next();
+      }, { once: true }));
+    }
+  };
+})();
+// 資源包一段一段解開，用完就丟，手機的記憶體才夠。
+function unpack() {
+  const step = 4 << 18, out = new Uint8Array(PACK.length / 4 * 3 - (PACK.endsWith('==') ? 2 : PACK.endsWith('=') ? 1 : 0));
+  for (let from = 0, at = 0; from < PACK.length; from += step) {
+    const part = atob(PACK.slice(from, from + step));
+    for (let i = 0; i < part.length; i++) out[at++] = part.charCodeAt(i);
+  }
+  PACK = '';
+  return out;
+}
+// 連線對戰：用 Claude 網頁內建的即時房間。遊戲端是 net/room_link.gd。
+// 平台的分房功能（room.join）不一定開放，所以大家都在同一個即時房間，
+// 每個人公布 g = { 房名: 狀態 }，收到時只留同房名的人。
+window.gameNet = (() => {
+  const rooms = new Map();
+  const shared = window.claude && claude.use ? claude.use('room').catch(() => null) : Promise.resolve(null);
+  let all = null, dead = false;
+  const tell = (r, ...args) => { if (rooms.get(r.name) === r) r.news(...args); };
+  const show = (r, peers) => {
+    const text = JSON.stringify(peers.filter(p => !p.sameTab && p.presence.g && p.presence.g[r.name]).map(p => p.presence.g[r.name]));
+    if (text !== r.seen) { r.seen = text; tell(r, 'peers', text); }
+  };
+  const send = () => {
+    if (!all) return;
+    const g = {};
+    for (const r of rooms.values()) if (r.last) g[r.name] = r.last;
+    all.presence({ g: Object.keys(g).length ? g : null }).catch(() => {});
+  };
+  shared.then(room => {
+    const fail = () => { dead = true; for (const r of [...rooms.values()]) tell(r, 'fail'); };
+    if (!room) return fail();
+    all = room;
+    room.onPeers(({ peers }) => { for (const r of [...rooms.values()]) show(r, peers); }, fail);
+  });
+  return {
+    join(name, news) {
+      const r = { name, news, last: null, seen: '[]' };
+      rooms.set(name, r);
+      shared.then(() => {
+        if (dead) return tell(r, 'fail');
+        tell(r, 'open');
+        show(r, all.peers());
+      });
+    },
+    publish(name, text) {
+      const r = rooms.get(name);
+      if (r) { r.last = JSON.parse(text); send(); }
+    },
+    leave(name) {
+      if (rooms.delete(name)) send();
+    }
+  };
+})();
+{
+  const config = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":24663356,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4}, box = document.getElementById('load'), msg = document.getElementById('msg');
+  const fail = t => { msg.textContent = '無法載入遊戲：' + t; };
+  const missing = Engine.getMissingFeatures({ threads: false });
+  if (missing.length) fail('這個瀏覽器缺少 ' + missing.join('、'));
+  else {
+    config.onProgress = (now, total) => {
+      if (total > 0) document.querySelector('#bar i').style.width = Math.min(100, now / total * 100) + '%';
+      msg.textContent = '載入中，' + (now / 1048576).toFixed(0) + ' MB';
+    };
+    config.args = ['--main-pack', 'game.pck'];
+    const engine = new Engine(config);
+    engine.init('index').then(() => {
+      return engine.preloadFile(unpack().buffer, 'game.pck');
+    }).then(() => gamePhone.ready()).then(() => engine.start()).then(() => { box.remove(); document.getElementById('canvas').focus(); }, e => fail(e.message || e));
+  }
+}
+</script>
+</body>
+</html>
+
